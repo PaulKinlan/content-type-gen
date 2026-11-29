@@ -1,0 +1,40 @@
+{
+  "media": [
+    {
+      "file": "future-of-web.mp4",
+      "kind": "video",
+      "durationSec": 8,
+      "width": 640,
+      "height": 360,
+      "codec": "h264",
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "sizeBytes": 123771,
+      "metadataTitle": null,
+      "metadataPrompt": "A short talk about the future of the web — generate a keynote-style page"
+    },
+    {
+      "file": "napkin-drawing.mp4",
+      "kind": "video",
+      "durationSec": 6,
+      "width": 480,
+      "height": 270,
+      "codec": "h264",
+      "container": "mov,mp4,m4a,3gp,3g2,mj2",
+      "sizeBytes": 338912,
+      "metadataTitle": null,
+      "metadataPrompt": null
+    },
+    {
+      "file": "voice-memo.mp3",
+      "kind": "audio",
+      "durationSec": 12,
+      "width": null,
+      "height": null,
+      "codec": "mp3",
+      "container": "mp3",
+      "sizeBytes": 96709,
+      "metadataTitle": "Voice memo: offline-first ideas",
+      "metadataPrompt": "Voice memo: three ideas for offline-first apps — generate a to-do list app"
+    }
+  ]
+}

@@ -1,23 +1,30 @@
-// lib/probe.ts — media probe. Reads duration/dimensions/codec via ffprobe when
-// available; falls back to a metadata-free stub for page generation. Upload
-// validation uses the strict probe path so unverified bytes are never hosted.
-export const MAX_MEDIA_TITLE_BYTES = 512;
-export const MAX_MEDIA_PROMPT_BYTES = 16 * 1024;
+// lib/probe.ts — media probe for Node. Reads duration/dimensions/codec via
+// ffprobe when available; falls back to a metadata-free stub for page
+// generation. Upload validation uses the strict probe path so unverified bytes
+// are never hosted. The Cloudflare Worker cannot run ffprobe and never imports
+// this module: it reads the probes that scripts/generate.ts recorded instead.
+import { execFile } from "node:child_process";
+import { stat } from "node:fs/promises";
+import {
+  boundedMetadata,
+  FfprobeUnavailableError,
+  MAX_MEDIA_PROMPT_BYTES,
+  MAX_MEDIA_TITLE_BYTES,
+  mediaKind,
+  type MediaKind,
+  type MediaProbe,
+} from "./media.ts";
 
-export interface MediaProbe {
-  path: string;
-  kind: "video" | "audio";
-  durationSec: number;
-  width: number | null;
-  height: number | null;
-  codec: string | null;
-  container: string | null;
-  sizeBytes: number;
-  /** A title tag suitable for the generated page heading. */
-  metadataTitle: string | null;
-  /** A comment/description/title tag if present in the file metadata. */
-  metadataPrompt: string | null;
-}
+export {
+  FfprobeUnavailableError,
+  MAX_MEDIA_PROMPT_BYTES,
+  MAX_MEDIA_TITLE_BYTES,
+  mediaKind,
+  type MediaProbe,
+};
+
+/** ffprobe prints one JSON document; real files stay far below this. */
+const MAX_FFPROBE_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 interface FfprobeInfo {
   format?: {
@@ -33,48 +40,22 @@ type FfprobeResult =
   | { state: "invalid" }
   | { state: "unavailable" };
 
-function boundedMetadata(
-  value: string | undefined,
-  maximumBytes: number,
-): string | null {
-  if (!value) return null;
-  const bytes = new TextEncoder().encode(value);
-  const bounded = bytes.byteLength <= maximumBytes
-    ? value
-    : new TextDecoder().decode(bytes.slice(0, maximumBytes));
-  return bounded.trim() || null;
-}
-
-export class FfprobeUnavailableError extends Error {
-  constructor() {
-    super("ffprobe is required to validate uploads");
-    this.name = "FfprobeUnavailableError";
-  }
-}
-
-export function mediaKind(path: string): "video" | "audio" | null {
-  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-  if (["mp4", "webm", "mov", "m4v", "ogv"].includes(ext)) return "video";
-  if (["mp3", "m4a", "wav", "ogg", "opus", "aac"].includes(ext)) {
-    return "audio";
-  }
-  return null;
-}
-
 /**
  * An explicit executable can be supplied without invoking a shell. Otherwise
- * Deno.Command resolves `ffprobe` through the process PATH.
+ * `ffprobe` is resolved through the process PATH.
  */
 export function ffprobeExecutable(
-  configured = Deno.env.get("FFPROBE_PATH"),
+  configured = process.env.FFPROBE_PATH,
 ): string {
   return configured?.trim() || "ffprobe";
 }
 
-async function runFfprobe(path: string): Promise<FfprobeResult> {
-  try {
-    const proc = new Deno.Command(ffprobeExecutable(), {
-      args: [
+function runFfprobe(path: string): Promise<FfprobeResult> {
+  return new Promise((resolve, reject) => {
+    // execFile passes arguments as an array and never goes through a shell.
+    execFile(
+      ffprobeExecutable(),
+      [
         "-v",
         "error",
         "-print_format",
@@ -83,29 +64,40 @@ async function runFfprobe(path: string): Promise<FfprobeResult> {
         "-show_streams",
         path,
       ],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const out = await proc.output();
-    if (!out.success) return { state: "invalid" };
-    try {
-      return {
-        state: "ok",
-        info: JSON.parse(new TextDecoder().decode(out.stdout)),
-      };
-    } catch {
-      return { state: "invalid" };
-    }
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return { state: "unavailable" };
-    throw error;
-  }
+      {
+        encoding: "utf8",
+        maxBuffer: MAX_FFPROBE_OUTPUT_BYTES,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        if (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          // The executable itself is missing: uploads cannot be verified.
+          if (code === "ENOENT") return resolve({ state: "unavailable" });
+          // ffprobe ran and rejected the file (non-zero exit, a signal, or
+          // more output than any real probe produces).
+          if (
+            typeof code === "number" || error.signal ||
+            code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+          ) {
+            return resolve({ state: "invalid" });
+          }
+          return reject(error);
+        }
+        try {
+          resolve({ state: "ok", info: JSON.parse(stdout) as FfprobeInfo });
+        } catch {
+          resolve({ state: "invalid" });
+        }
+      },
+    );
+  });
 }
 
 /** Strictly verifies that ffprobe found a stream matching the file extension. */
 export async function validateMediaFile(
   path: string,
-  expectedKind: "video" | "audio",
+  expectedKind: MediaKind,
 ): Promise<boolean> {
   const result = await runFfprobe(path);
   if (result.state === "unavailable") throw new FfprobeUnavailableError();
@@ -117,7 +109,7 @@ export async function validateMediaFile(
 
 export async function probeMedia(path: string): Promise<MediaProbe> {
   const kind = mediaKind(path) ?? "video";
-  const sizeBytes = (await Deno.stat(path)).size;
+  const sizeBytes = (await stat(path)).size;
   const result = await runFfprobe(path);
   const info = result.state === "ok" ? result.info : null;
 

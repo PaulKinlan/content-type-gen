@@ -6,7 +6,7 @@ import {
   type PageEnricher,
   passthroughEnricher,
 } from "./generate.ts";
-import { type MediaProbe } from "./probe.ts";
+import { type MediaProbe } from "./media.ts";
 
 const MODEL = "gemini-3.1-flash";
 const ENDPOINT =
