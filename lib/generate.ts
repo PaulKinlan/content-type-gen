@@ -1,8 +1,9 @@
 // Turns a media probe and prompt into the data used by generated pages.
 // The default path is deterministic and offline; callers can provide an enricher
-// without coupling the rest of the pipeline to an AI provider.
-import { basename, extname } from "std/path/mod.ts";
-import { type MediaProbe, probeMedia } from "./probe.ts";
+// without coupling the rest of the pipeline to an AI provider. This module is
+// runtime-neutral: probing a file on disk lives in lib/generate-file.ts.
+import { extname } from "node:path";
+import { type MediaProbe } from "./media.ts";
 import { pageRouteForFile } from "./route.ts";
 
 export interface Chapter {
@@ -94,14 +95,17 @@ function deriveTranscript(
   return { text: lines.join("\n\n"), cues };
 }
 
-export async function generatePage(
-  mediaPath: string,
+/**
+ * Builds page data from an existing probe. `fileName` is the stored media
+ * filename (no directory); it is the identity the page route is derived from.
+ */
+export async function generatePageFromProbe(
+  probe: MediaProbe,
+  fileName: string,
   explicitPrompt?: string,
   enricher: PageEnricher = passthroughEnricher,
   siteBase = "/",
 ): Promise<PageData> {
-  const probe = await probeMedia(mediaPath);
-  const fileName = basename(mediaPath);
   const slug = pageRouteForFile(fileName);
   const extension = extname(fileName);
   const baseName = fileName.slice(0, -extension.length);
@@ -115,7 +119,7 @@ export async function generatePage(
   const data: PageData = {
     durationSec: probe.durationSec,
     slug,
-    mediaPath,
+    mediaPath: probe.path,
     kind: probe.kind,
     title: probe.metadataTitle ??
       `${titleCase(baseName)} · ${titleCase(probe.kind)}`,

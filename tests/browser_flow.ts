@@ -1,27 +1,52 @@
+// Real-browser evidence run: `npm run browser`. Not part of `npm test`.
+//
+// Drives Chromium through the local server's upload/seek/highlight flow, the
+// static docs/ pages under a GitHub Pages style prefix, and the unpacked MV3
+// extension. Set CHROMIUM_PATH to use a specific Chromium build; otherwise
+// Playwright's own Chromium is used (`npx playwright install chromium`).
 /// <reference lib="dom" />
-import { chromium, type Page } from "playwright";
-import { join } from "std/path/mod.ts";
+/// <reference lib="dom.iterable" />
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+} from "node:fs/promises";
+import { createServer } from "node:http";
+import { type AddressInfo, createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type BrowserContext, chromium, type Page } from "playwright";
 import { FAVICON_HREF } from "../lib/favicon.ts";
 import { pageRouteForFile } from "../lib/route.ts";
+import { coexistingFiles, OGV_FIXTURE, VOICE_MEMO } from "./helpers.ts";
 
-const root = Deno.cwd();
+const root = process.cwd();
 const artifacts = join(root, "artifacts");
 const pagesDirectory = join(root, "docs");
 const pagesPrefix = "/content-type-gen/";
-await Deno.mkdir(artifacts, { recursive: true });
+await mkdir(artifacts, { recursive: true });
 
 async function collectHtmlFiles(
   directory: string,
   relativeDirectory = "",
 ): Promise<string[]> {
   const files: string[] = [];
-  for await (const entry of Deno.readDir(join(directory, relativeDirectory))) {
+  const entries = await readdir(join(directory, relativeDirectory), {
+    withFileTypes: true,
+  });
+  for (const entry of entries) {
     const relativePath = relativeDirectory
       ? `${relativeDirectory}/${entry.name}`
       : entry.name;
-    if (entry.isDirectory) {
+    if (entry.isDirectory()) {
       files.push(...await collectHtmlFiles(directory, relativePath));
-    } else if (entry.isFile && entry.name.endsWith(".html")) {
+    } else if (entry.isFile() && entry.name.endsWith(".html")) {
       files.push(relativePath);
     }
   }
@@ -33,7 +58,7 @@ async function scanStaticLinks(directory: string, prefix: string) {
   const checked: Array<{ page: string; attribute: string; value: string }> = [];
   const origin = "https://pages.example";
   for (const htmlFile of htmlFiles) {
-    const html = await Deno.readTextFile(join(directory, htmlFile));
+    const html = await readFile(join(directory, htmlFile), "utf8");
     if (
       html.split('rel="icon"').length !== 2 ||
       !html.includes(`rel="icon" href="${FAVICON_HREF}"`)
@@ -57,22 +82,22 @@ async function scanStaticLinks(directory: string, prefix: string) {
       const target = !targetFromPrefix || targetFromPrefix.endsWith("/")
         ? `${targetFromPrefix}index.html`
         : targetFromPrefix;
-      let targetInfo: Deno.FileInfo;
+      let targetInfo: Awaited<ReturnType<typeof stat>>;
       try {
-        targetInfo = await Deno.stat(join(directory, target));
+        targetInfo = await stat(join(directory, target));
       } catch {
         throw new Error(
           `${htmlFile} ${attribute}=${JSON.stringify(value)} has no target`,
         );
       }
-      if (!targetInfo.isFile) {
+      if (!targetInfo.isFile()) {
         throw new Error(
           `${htmlFile} ${attribute}=${JSON.stringify(value)} is not a file`,
         );
       }
       if (resolved.hash && target.endsWith(".html")) {
         const fragment = decodeURIComponent(resolved.hash.slice(1));
-        const targetHtml = await Deno.readTextFile(join(directory, target));
+        const targetHtml = await readFile(join(directory, target), "utf8");
         if (
           !targetHtml.includes(`id="${fragment}"`) &&
           !targetHtml.includes(`id='${fragment}'`)
@@ -182,7 +207,7 @@ async function capturePagesIndexEvidence(
     throw new Error(`Pages evidence DOM is visibly blank at ${expectedUrl}`);
   }
   const png = await page.screenshot({ path: artifactPath, fullPage: true });
-  const pngBytes = (await Deno.stat(artifactPath)).size;
+  const pngBytes = (await stat(artifactPath)).size;
   if (png.byteLength !== pngBytes || pngBytes < 10_000) {
     throw new Error(
       `Pages evidence PNG is unexpectedly small or incomplete: ${pngBytes} bytes`,
@@ -192,14 +217,13 @@ async function capturePagesIndexEvidence(
 }
 
 const pagesRequests: Array<{ pathname: string; status: number }> = [];
-const pagesServer = Deno.serve(
-  { hostname: "127.0.0.1", port: 0, onListen() {} },
-  async (request) => {
-    const url = new URL(request.url);
-    let response: Response;
-    if (!url.pathname.startsWith(pagesPrefix)) {
-      response = new Response("not found", { status: 404 });
-    } else {
+const pagesServer = createServer((request, response) => {
+  void (async () => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    let status = 404;
+    let type = "text/plain";
+    let body: Uint8Array = new TextEncoder().encode("not found");
+    if (url.pathname.startsWith(pagesPrefix)) {
       const fromPrefix = decodeURIComponent(
         url.pathname.slice(pagesPrefix.length),
       );
@@ -207,70 +231,79 @@ const pagesServer = Deno.serve(
         ? `${fromPrefix}index.html`
         : fromPrefix;
       try {
-        const bytes = await Deno.readFile(join(pagesDirectory, relativePath));
-        const type = relativePath.endsWith(".html")
+        body = await readFile(join(pagesDirectory, relativePath));
+        status = 200;
+        type = relativePath.endsWith(".html")
           ? "text/html; charset=utf-8"
           : relativePath.endsWith(".mp3")
           ? "audio/mpeg"
           : relativePath.endsWith(".mp4")
           ? "video/mp4"
           : "application/octet-stream";
-        response = new Response(bytes as BodyInit, {
-          headers: { "content-type": type },
-        });
       } catch {
-        response = new Response("not found", { status: 404 });
+        // Falls through to the 404 above.
       }
     }
-    pagesRequests.push({ pathname: url.pathname, status: response.status });
-    return response;
-  },
+    pagesRequests.push({ pathname: url.pathname, status });
+    response.writeHead(status, { "content-type": type });
+    response.end(body);
+  })();
+});
+await new Promise<void>((resolve) =>
+  pagesServer.listen(0, "127.0.0.1", resolve)
 );
 const pagesBaseUrl = `http://127.0.0.1:${
-  (pagesServer.addr as Deno.NetAddr).port
+  (pagesServer.address() as AddressInfo).port
 }`;
 
 // Ask the OS for an available port instead of assuming the developer port is
 // ours. The instance nonce below prevents readiness from accepting an unrelated
 // process if another listener wins the small close/spawn window.
-const allocation = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-const port = (allocation.addr as Deno.NetAddr).port;
-allocation.close();
+const port = await new Promise<number>((resolve, reject) => {
+  const allocation = createNetServer();
+  allocation.once("error", reject);
+  allocation.listen(0, "127.0.0.1", () => {
+    const allocated = (allocation.address() as AddressInfo).port;
+    allocation.close(() => resolve(allocated));
+  });
+});
 const baseUrl = `http://127.0.0.1:${port}`;
-const instanceId = crypto.randomUUID();
-const mediaDir = await Deno.makeTempDir();
-await Deno.copyFile("media/voice-memo.mp3", join(mediaDir, "voice-memo.mp3"));
-const collidingFiles = ["clip.mp3", "clip.wav", "Clip.mp3", "CLIP.MP3"];
+const instanceId = randomUUID();
+const mediaDir = await mkdtemp(join(tmpdir(), "content-type-gen-media-"));
+await copyFile(VOICE_MEMO, join(mediaDir, "voice-memo.mp3"));
+// Names that differ only by case cannot coexist on a case-insensitive
+// filesystem (the macOS default), so only the ones that can are exercised.
+const collidingFiles = await coexistingFiles(mediaDir, [
+  "clip.mp3",
+  "clip.wav",
+  "Clip.mp3",
+  "CLIP.MP3",
+]);
 for (const file of collidingFiles) {
-  await Deno.copyFile("media/voice-memo.mp3", join(mediaDir, file));
+  await copyFile(VOICE_MEMO, join(mediaDir, file));
 }
 
+// The server gets a clean environment: only what it documents.
 const serverEnv: Record<string, string> = {
-  PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin",
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
   MEDIA_DIR: mediaDir,
   PORT: String(port),
   SERVER_INSTANCE_ID: instanceId,
   BUILD_DATE: new Date(0).toISOString(),
 };
-const ffprobePath = Deno.env.get("FFPROBE_PATH");
+const ffprobePath = process.env.FFPROBE_PATH;
 if (ffprobePath) serverEnv.FFPROBE_PATH = ffprobePath;
 
-const server = new Deno.Command(Deno.execPath(), {
-  args: [
-    "run",
-    "--allow-net",
-    "--allow-read",
-    "--allow-write",
-    "--allow-run",
-    "--allow-env=MEDIA_DIR,PORT,SERVER_INSTANCE_ID,BUILD_DATE,PATH,FFPROBE_PATH",
-    "server.ts",
-  ],
+const server = spawn(process.execPath, ["server.ts"], {
   cwd: root,
-  clearEnv: true,
   env: serverEnv,
-  stdout: "piped",
-  stderr: "piped",
-}).spawn();
+  // This script's stdout is its JSON report, so the server's banner is dropped
+  // and only its errors are passed through.
+  stdio: ["ignore", "ignore", "inherit"],
+});
+const serverExited = new Promise<void>((resolve) =>
+  server.once("exit", () => resolve())
+);
 
 async function waitForOwnedServer() {
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -294,19 +327,29 @@ async function waitForOwnedServer() {
   throw new Error("spawned server did not claim its allocated port");
 }
 
-const profile = await Deno.makeTempDir();
+const profile = await mkdtemp(join(tmpdir(), "content-type-gen-profile-"));
 const appRequests: Array<{ pathname: string; status: number }> = [];
-let context;
+let context: BrowserContext | undefined;
 try {
   await waitForOwnedServer();
   const extensionPath = join(root, "extension");
+  const chromiumPath = process.env.CHROMIUM_PATH;
   context = await chromium.launchPersistentContext(profile, {
     headless: true,
-    executablePath: "/usr/bin/chromium",
+    // Extensions need full Chromium, not the headless shell.
+    ...(chromiumPath
+      ? { executablePath: chromiumPath }
+      : { channel: "chromium" }),
     args: [
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
       "--autoplay-policy=no-user-gesture-required",
+      // The flow plays real audio; never let it reach the speakers.
+      "--mute-audio",
+      // Never touch the OS keychain or credential store (on macOS a real
+      // keychain makes Chromium prompt for the login password).
+      "--use-mock-keychain",
+      "--password-store=basic",
     ],
   });
 
@@ -323,7 +366,7 @@ try {
   const page = context.pages()[0] ?? await context.newPage();
   await page.goto(`${baseUrl}/`);
   const indexFavicon = await assertExplicitFavicon(page, "dynamic index");
-  await page.locator("#media-upload").setInputFiles("media/voice-memo.mp3");
+  await page.locator("#media-upload").setInputFiles(VOICE_MEMO);
   await page.locator("#prompt").fill(
     "Build a seekable research-notes mini-app",
   );
@@ -414,16 +457,17 @@ try {
     }
     collisionRoutes.push({ file, route, media });
   }
-  if (new Set(collisionRoutes.map(({ route }) => route)).size !== 4) {
+  if (
+    new Set(collisionRoutes.map(({ route }) => route)).size !==
+      collidingFiles.length
+  ) {
     throw new Error("colliding filenames did not receive distinct routes");
   }
   await collisionPage.close();
 
   const ogvPage = await context.newPage();
   await ogvPage.goto(`${baseUrl}/`);
-  await ogvPage.locator("#media-upload").setInputFiles(
-    "tests/fixtures/extensionless-video.ogv",
-  );
+  await ogvPage.locator("#media-upload").setInputFiles(OGV_FIXTURE);
   await ogvPage.getByRole("button", { name: "Upload and generate" }).click();
   await ogvPage.locator("#out a").click();
   const ogvRoute = `/p/${pageRouteForFile("extensionless-video.ogv")}`;
@@ -569,13 +613,12 @@ try {
   ));
 } finally {
   if (context) await context.close();
-  await pagesServer.shutdown();
-  try {
+  await new Promise((resolve) => pagesServer.close(resolve));
+  // The server may already have exited after a browser-flow failure.
+  if (server.exitCode === null && server.signalCode === null) {
     server.kill("SIGTERM");
-  } catch {
-    // The server may already have exited after a browser-flow failure.
+    await serverExited;
   }
-  await server.status;
-  await Deno.remove(profile, { recursive: true });
-  await Deno.remove(mediaDir, { recursive: true });
+  await rm(profile, { recursive: true, force: true });
+  await rm(mediaDir, { recursive: true, force: true });
 }

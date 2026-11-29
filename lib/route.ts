@@ -2,7 +2,7 @@
 // URL-safe base64 preserves extensions, case, punctuation, and Unicode without
 // introducing path separators or filesystem-hostile characters.
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 export function pageRouteForFile(file: string): string {
   const bytes = encoder.encode(file);

@@ -1,8 +1,8 @@
 // Render PageData as a self-contained, progressively enhanced media mini-app.
 import { FAVICON_LINK } from "./favicon.ts";
-import { PageData } from "./generate.ts";
+import { type PageData } from "./generate.ts";
 
-const esc = (value: string) =>
+export const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 

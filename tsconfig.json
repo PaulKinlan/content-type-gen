@@ -1,0 +1,25 @@
+{
+  // Node side: the local server, the pregeneration CLI, the shared library,
+  // and the Node-run tests. The Worker is checked by tsconfig.worker.json.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    // Node runs these files directly by stripping types, so only syntax that
+    // can be erased is allowed and imports keep their .ts extensions.
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["lib", "scripts", "tests", "server.ts", "vitest.config.ts"],
+  "exclude": ["tests/worker.test.ts"]
+}

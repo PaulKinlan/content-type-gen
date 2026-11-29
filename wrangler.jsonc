@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "content-type-gen",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": {
+    // docs/ is the pregenerated site (`npm run pages`): static pages plus the
+    // hosted media under docs/media.
+    "directory": "./docs",
+    "binding": "ASSETS",
+    // These routes run the Worker before the asset lookup:
+    //   "/"        the dynamic index, instead of the static docs/index.html
+    //   "/api/*"   the JSON API
+    //   "/p/*"     pages generated on request
+    //   "/media/*" so Range requests get 206 responses and media can seek
+    "run_worker_first": ["/", "/api/*", "/p/*", "/media/*"]
+  },
+  // Gemini enrichment is off by default and has no entry here on purpose. Its
+  // three settings are secrets; see DEPLOY.md.
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true
+    },
+    "traces": {
+      "enabled": true
+    }
+  }
+}
